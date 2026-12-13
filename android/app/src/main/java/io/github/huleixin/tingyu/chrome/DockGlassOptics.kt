@@ -34,7 +34,6 @@ import com.kyant.backdrop.effects.effect
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
-import com.kyant.backdrop.shadow.Shadow
 
 /**
  * 与 kyant0 backdrop 1.0.6 `RoundedRectRefractionWithDispersionShaderString` 完全同构的 AGSL，
@@ -194,8 +193,15 @@ internal fun BackdropEffectScope.lensWithDispersion(
     effect(RenderEffect.createRuntimeShaderEffect(shader, "content"))
 }
 
-/** 液态玻璃内部模糊在原厂值上的累计提升：1.1 × 1.2 × 1.2 = 1.584（原厂 1.33dp → 约 2.11dp）。 */
-private const val LIQUID_BLUR_BOOST = 1.584f
+/**
+ * 液态玻璃内部模糊在原厂值上的提升。
+ *
+ * 原版 AuraPlayer 是 1.33dp（3 × 8 / 18），听屿早先累加到 1.584（σ ≈ 2.11dp）。
+ * 高斯模糊每帧采样量随 σ 线性增长，3x 屏上 6.3px vs 4.0px 就是 58% 的额外开销，
+ * 而液态外框和内圈各有一层 backdrop。现在收到 1.32（σ ≈ 1.76dp），
+ * 比原版略柔、开销接近原版。
+ */
+private const val LIQUID_BLUR_BOOST = 1.32f
 
 /**
  * 高斯模糊的省功耗处理。
@@ -332,7 +338,10 @@ internal fun Modifier.dockGlassSurface(
         shape = { shape },
         effects = { dockGlassEffects(resolved, material) },
         highlight = { Highlight.Default.copy(alpha = dockHighlightAlpha(resolved, light, material)) },
-        shadow = { Shadow.Default },
+        // 迷你播放条不再画外阴影：阴影会向外扩散到玻璃形状之外，压在下面的页面内容上，
+        // 周围一圈的颜色和模糊都被它带脏（用户反馈「影响周围渲染」）。
+        // 浮起感改由玻璃自身的边缘折射与高光表达。
+        shadow = null,
         onDrawSurface = { drawRect(dockSurfaceColor(resolved, light, material)) },
     )
 }

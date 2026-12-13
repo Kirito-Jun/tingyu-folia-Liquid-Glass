@@ -229,16 +229,18 @@ private fun LiquidGlassTabs(
         }
         val offsetAnimation = remember { Animatable(0f) }
         val offsetSpring = remember { spring(1f, 300f, 0.5f) }
-        val panelOffset by remember(density, constraints.maxWidth) {
-            derivedStateOf {
-                val fraction = (offsetAnimation.value / constraints.maxWidth.coerceAtLeast(1))
-                    .fastCoerceIn(-1f, 1f)
-                with(density) {
-                    // 上游是 4.dp；听屿底栏几乎贴屏幕左右边缘，同样的 4dp 在长按拖动时
-                    // 会把外框推出屏幕，这里收到 2.dp 并按拖动量收敛，避免越界。
-                    2.dp.toPx() * fraction.sign * EaseOut.transform(abs(fraction))
-                }
-            }
+        // 拖动时的横向跟随（整条玻璃最多偏 2dp）。**必须留在 draw 阶段求值**：
+        // 之前用 `derivedStateOf` + `by` 在组合阶段读取，offsetAnimation 每帧变化会让
+        // LiquidGlassTabs 每帧重组 —— 4 个 tab 内容 + 两个 drawBackdrop 节点全部重建，
+        // 这是拖动时液态掉帧的主因（AuraPlayer 原版同样在组合阶段读取，所以它也掉）。
+        // 改成普通函数、在 graphicsLayer / draw lambda 里调用后，拖动只触发重绘。
+        // 上游是 4.dp；听屿底栏几乎贴屏幕左右边缘，同样的 4dp 在长按拖动时会把外框
+        // 推出屏幕，这里收到 2.dp 并按拖动量收敛，避免越界。
+        val panelOffsetMaxPx = with(density) { 2.dp.toPx() }
+        fun panelOffset(): Float {
+            val fraction = (offsetAnimation.value / constraints.maxWidth.coerceAtLeast(1))
+                .fastCoerceIn(-1f, 1f)
+            return panelOffsetMaxPx * fraction.sign * EaseOut.transform(abs(fraction))
         }
         val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
         val animationScope = rememberCoroutineScope()
@@ -288,11 +290,11 @@ private fun LiquidGlassTabs(
                 dragAnimation.animateToValue(selectedIndex.toFloat())
             }
         }
-        val interactiveHighlight = remember(animationScope, isLtr, tabWidth) {
+        val interactiveHighlight = remember(animationScope, isLtr, tabWidth, panelOffsetMaxPx) {
             InteractiveHighlight(animationScope) { size, _ ->
                 Offset(
-                    if (isLtr) (dragAnimation.value + 0.5f) * tabWidth + panelOffset
-                    else size.width - (dragAnimation.value + 0.5f) * tabWidth + panelOffset,
+                    if (isLtr) (dragAnimation.value + 0.5f) * tabWidth + panelOffset()
+                    else size.width - (dragAnimation.value + 0.5f) * tabWidth + panelOffset(),
                     size.height / 2f,
                 )
             }
@@ -328,7 +330,7 @@ private fun LiquidGlassTabs(
         CompositionLocalProvider(LocalLiquidContentColor provides contentColor) {
             Row(
                 Modifier
-                    .graphicsLayer { translationX = panelOffset }
+                    .graphicsLayer { translationX = panelOffset() }
                     .then(
                         if (advancedMaterial) {
                             Modifier.drawLiquidGlassBackdrop(
@@ -344,9 +346,9 @@ private fun LiquidGlassTabs(
                                 shadow = { Shadow.Default },
                                 layerBlock = {
                                     val progress = dragAnimation.pressProgress
-                                    // 按压外扩总量 6dp（每侧 3dp）：底栏离屏幕左右各 25dp、离底 22dp
-                                    // （官方实测），外扩后仍留 22dp / 19dp，胶囊角点不会越出屏幕圆角弧线。
-                                    val scale = lerp(1f, 1f + 6.dp.toPx() / size.width.coerceAtLeast(1f), progress)
+                                    // 按压外扩总量 10dp（每侧 5dp）：底栏离屏幕左右各 25dp、离底 22dp
+                                    // （官方实测），外扩后仍留 20dp / 17dp，胶囊角点不会越出屏幕圆角弧线。
+                                    val scale = lerp(1f, 1f + 10.dp.toPx() / size.width.coerceAtLeast(1f), progress)
                                     scaleX = scale
                                     scaleY = scale
                                 },
@@ -378,7 +380,7 @@ private fun LiquidGlassTabs(
                         .clearAndSetSemantics { }
                         .alpha(0f)
                         .layerBackdrop(tabsBackdrop)
-                        .graphicsLayer { translationX = panelOffset }
+                        .graphicsLayer { translationX = panelOffset() }
                         // 与内圈同高（上游 56dp）：这层是内圈折射的取色源，高度错位会让内圈折射取色偏移。
                         .height(innerHeight)
                         .fillMaxWidth()
@@ -395,9 +397,9 @@ private fun LiquidGlassTabs(
                 .padding(horizontal = inset)
                 .graphicsLayer {
                     translationX = if (isLtr) {
-                        dragAnimation.value * tabWidth + panelOffset
+                        dragAnimation.value * tabWidth + panelOffset()
                     } else {
-                        size.width - (dragAnimation.value + 1f) * tabWidth + panelOffset
+                        size.width - (dragAnimation.value + 1f) * tabWidth + panelOffset()
                     }
                 }
                 .then(if (canInteract) interactiveHighlight.gestureModifier else Modifier)
@@ -781,12 +783,12 @@ private fun FloatingDockBar(
                                 },
                                 shadow = { Shadow.Default },
                                 layerBlock = {
-                                    // 按压外扩总量 6dp（每侧 3dp），与液态外框完全同一公式。
+                                    // 按压外扩总量 10dp（每侧 5dp），与液态外框完全同一公式。
                                     // 放在 layerBlock 里而不是外层：这一层位于 drawBackdrop 内部，
                                     // backdrop 采样与缩放共用同一坐标系，不会再出现画面偏移。
                                     if (harmonyFloating) {
                                         val pressScale = 1f +
-                                            6.dp.toPx() / size.width.coerceAtLeast(1f) * dragAnimation.pressProgress
+                                            10.dp.toPx() / size.width.coerceAtLeast(1f) * dragAnimation.pressProgress
                                         scaleX = pressScale
                                         scaleY = pressScale
                                     }
@@ -940,7 +942,7 @@ private fun FloatingDockBar(
                         .fillMaxSize()
                         .graphicsLayer {
                             val pressScale = 1f +
-                                6.dp.toPx() / size.width.coerceAtLeast(1f) * dragAnimation.pressProgress
+                                10.dp.toPx() / size.width.coerceAtLeast(1f) * dragAnimation.pressProgress
                             scaleX = pressScale
                             scaleY = pressScale
                         }
